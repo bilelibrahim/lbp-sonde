@@ -69,6 +69,7 @@ jobs:
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
           RAPPORT: ${{ steps.sonde.outputs.rapport }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           # Le test vit ici et non dans un `if:` de step : une variable du bloc `env:`
@@ -78,10 +79,40 @@ jobs:
             echo "Pas de webhook configuré — l'échec du job reste le signal."
             exit 0
           fi
-          corps=$(printf 'Site injoignable\n%s' "$RAPPORT" \
-                  | python3 -c 'import json,sys; print(json.dumps({"content": sys.stdin.read()[:1900]}))')
-          curl -s -X POST -H 'Content-Type: application/json' -d "$corps" "$WEBHOOK" >/dev/null
-          echo "Discord prévenu."
+
+          # Message construit en Python et non par concaténation de chaînes : le
+          # rapport contient des retours à la ligne et des accents, qu'un JSON
+          # assemblé à la main casserait. `json.dumps` s'en charge, et la troncature
+          # respecte la limite de 2 000 caractères de Discord.
+          export RAPPORT HORODATAGE="$(date -u '+%Y-%m-%d %H:%M UTC')" LIEN="$RUN_URL"
+          corps=$(python3 - <<'PY'
+          import json, os
+          rapport = os.environ["RAPPORT"].strip()
+          texte = (
+              "🔴 **le-bon-plan.com ne répond pas**\n"
+              f"détecté le {os.environ['HORODATAGE']}\n\n"
+              "```\n" + rapport[:1200] + "\n```\n"
+              f"[journal d'exécution]({os.environ['LIEN']})\n"
+              "_La sonde repassera dans 5 minutes ; ce message ne se répète pas tant "
+              "que la panne dure — c'est le job GitHub qui reste rouge._"
+          )
+          print(json.dumps({"content": texte[:1900]}))
+          PY
+          )
+          # `|| true` indispensable : sous `set -e`, un curl qui n'établit pas la
+          # connexion (webhook mort, DNS KO) sortirait du script AVANT le diagnostic
+          # ci-dessous — le contrôle censé détecter un webhook injoignable était donc
+          # lui-même inatteignable. Vérifié : le script sortait en silence, code 7.
+          # curl écrit quand même « 000 » via -w, ce qui fait entrer dans le message.
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST \
+                   -H 'Content-Type: application/json' -d "$corps" "$WEBHOOK" || true)
+          # Un webhook révoqué ou mal collé renvoie 401/404 : sans ce contrôle, la
+          # sonde croirait avoir prévenu et personne ne saurait qu'elle est muette.
+          if [ "$code" != "204" ] && [ "$code" != "200" ]; then
+            echo "::warning::Discord a répondu HTTP $code — webhook invalide ou révoqué ?"
+          else
+            echo "Discord prévenu (HTTP $code)."
+          fi
 
       - name: Échouer si la panne est confirmée
         # Dernière étape, et à dessein : elle rend le job rouge, ce qui déclenche
