@@ -1,0 +1,93 @@
+# =============================================================================
+# Sonde de disponibilité — https://le-bon-plan.com
+# -----------------------------------------------------------------------------
+# Ce dépôt est PUBLIC pour une seule raison : les minutes GitHub Actions y sont
+# illimitées, ce qui permet une sonde toutes les 5 minutes. Sur un dépôt privé,
+# la facturation à la minute supérieure imposerait un passage toutes les 30 min
+# — trop lâche pour détecter une panne de quelques minutes.
+#
+# En conséquence, tout ici est public : le code, les journaux d'exécution et
+# leur contenu. On n'y met donc AUCUN détail d'infrastructure, aucun nom de
+# machine, aucun chemin interne — seulement ce qu'un visiteur observe déjà de
+# l'extérieur : le site répond, ou il ne répond pas.
+#
+# NOTIFICATION — deux canaux, aucun obligatoire :
+#   • le job ÉCHOUE en cas de panne : GitHub envoie alors un e-mail au
+#     propriétaire du dépôt (réglage par défaut « workflows en échec »). C'est le
+#     canal qui fonctionne sans rien configurer.
+#   • si le secret DISCORD_WEBHOOK_URL est renseigné, un message est également
+#     envoyé, avant l'échec du job.
+#
+# Volontairement PAS de ticket d'incident ici : il serait public, et annoncerait
+# les pannes en clair à qui les guette.
+# =============================================================================
+name: sonde
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'   # minutes illimitées sur un dépôt public
+  workflow_dispatch:
+    inputs:
+      url_test:
+        description: "URL à sonder — vide = le site réel. Une URL morte (ex. https://127.0.0.1:9/) rejoue le chemin d'alerte."
+        required: false
+        default: ""
+
+concurrency:
+  group: sonde
+  cancel-in-progress: false
+
+permissions:
+  contents: read            # strictement le minimum : la sonde ne modifie rien
+
+jobs:
+  sonder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sonder
+        id: sonde
+        env:
+          URL: ${{ inputs.url_test }}
+        run: |
+          set +e
+          sortie=$(./scripts/sonde.sh 2>&1)
+          code=$?
+          echo "$sortie"
+          {
+            echo "rapport<<FIN"
+            echo "$sortie"
+            echo "FIN"
+            echo "en_panne=$([ $code -ne 0 ] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Prévenir Discord (si configuré)
+        if: steps.sonde.outputs.en_panne == 'true'
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RAPPORT: ${{ steps.sonde.outputs.rapport }}
+        run: |
+          set -euo pipefail
+          # Le test vit ici et non dans un `if:` de step : une variable du bloc `env:`
+          # d'un step n'est pas lisible depuis le `if:` de ce même step, et l'étape
+          # serait sautée en silence.
+          if [ -z "${WEBHOOK:-}" ]; then
+            echo "Pas de webhook configuré — l'échec du job reste le signal."
+            exit 0
+          fi
+          corps=$(printf 'Site injoignable\n%s' "$RAPPORT" \
+                  | python3 -c 'import json,sys; print(json.dumps({"content": sys.stdin.read()[:1900]}))')
+          curl -s -X POST -H 'Content-Type: application/json' -d "$corps" "$WEBHOOK" >/dev/null
+          echo "Discord prévenu."
+
+      - name: Échouer si la panne est confirmée
+        # Dernière étape, et à dessein : elle rend le job rouge, ce qui déclenche
+        # l'e-mail GitHub. Elle vient APRÈS la notification Discord, sinon un job
+        # interrompu n'enverrait jamais le message.
+        if: steps.sonde.outputs.en_panne == 'true'
+        run: |
+          echo "::error::Le site ne répond pas correctement."
+          exit 1
