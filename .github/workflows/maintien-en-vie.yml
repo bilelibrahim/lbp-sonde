@@ -46,9 +46,10 @@ jobs:
           # `--allow-empty` : si la date écrite est identique (relance le même
           # jour), il n'y aurait rien à valider et `git commit` échouerait, ce qui
           # ferait passer ce workflow en rouge pour une raison sans intérêt.
-          git commit --allow-empty -m "chore: activité mensuelle, pour que GitHub n'éteigne pas la sonde
-
-GitHub désactive les workflows planifiés après 60 jours sans commit, et les
-exécutions planifiées ne comptent pas comme activité. Sans ce commit, la
-surveillance s'arrêterait d'elle-même, sans que personne en soit averti."
+          #
+          # Message sur UNE ligne, volontairement : un message multiligne écrit
+          # ici sortirait de l'indentation du bloc `run: |` et casserait le YAML
+          # du workflow. Erreur commise en écrivant ce fichier, et attrapée par
+          # la validation.
+          git commit --allow-empty -m "chore: activité mensuelle (empêche GitHub de désactiver la sonde planifiée)"
           git push
